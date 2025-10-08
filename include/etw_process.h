@@ -1,44 +1,19 @@
 #ifndef ETW_PROCESS_H
 #define ETW_PROCESS_H
 
-#include <windows.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-// ============================================================================
-//  Cabecera para el módulo de monitoreo de procesos con ETW
-// ============================================================================
-//
-//  Este archivo define las funciones y estructuras necesarias para inicializar
-//  y manejar la captura de eventos de procesos en Windows mediante ETW.
-//
-//  Relación con otros módulos:
-//    - Llama a yara_scan.h para escanear binarios detectados.
-//    - Llama a comms.h para enviar alertas al servidor.
-//    - Llama a utils.h para registrar logs.
-// ============================================================================
+// Inicia el monitor de procesos (ETW en Windows, monitor simulado en pruebas).
+// Retorna 0 en éxito, distinto de 0 en error.
+int start_etw_process_monitor(void);
 
-// ---------------------------------------------------------------------------
-// Estructura que representa un evento de proceso detectado
-// ---------------------------------------------------------------------------
-typedef struct {
-    DWORD processId;               // ID del proceso
-    WCHAR imagePath[MAX_PATH];     // Ruta completa al ejecutable
-    WCHAR commandLine[1024];       // Línea de comandos usada
-} ProcessEvent;
+// Detiene el monitor de procesos.
+void stop_etw_process_monitor(void);
 
-// ---------------------------------------------------------------------------
-// Funciones públicas
-// ---------------------------------------------------------------------------
-
-// Inicializa la suscripción a ETW para eventos de procesos.
-// Retorna TRUE si se inicializó correctamente, FALSE en caso de error.
-BOOL StartProcessMonitoring();
-
-// Detiene el monitoreo de procesos y limpia recursos.
-void StopProcessMonitoring();
-
-// Callback interno que será invocado cada vez que ETW capture un evento
-// de creación de proceso. (No se llama directamente en main.c, pero
-// la definimos aquí para claridad en pruebas).
-void ProcessEventCallback(const ProcessEvent* evt);
+#ifdef __cplusplus
+}
+#endif
 
 #endif // ETW_PROCESS_H

@@ -1,36 +1,32 @@
 #ifndef COMMS_H
 #define COMMS_H
 
-#include <windows.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-// ============================================================================
-//  Cabecera para el módulo de comunicaciones
-// ============================================================================
-//
-//  Este archivo define las funciones que permiten al agente enviar eventos
-//  y resultados de análisis al servidor central mediante HTTP (usando libcurl).
-//
-//  Relación con otros módulos:
-//    - Llamado principalmente desde etw_process.c (cuando hay un evento).
-//    - Puede ser usado también en yara_scan.c o main.c si se desea enviar
-//      resultados globales.
-//    - Utiliza utils.h para registrar logs.
-// ============================================================================
+// Definición portable de BOOL si no existe (útil en Linux)
+#ifndef BOOL
+typedef int BOOL;
+#define TRUE 1
+#define FALSE 0
+#endif
 
-// ---------------------------------------------------------------------------
-// Funciones públicas
-// ---------------------------------------------------------------------------
-
-// Inicializa el módulo de comunicación.
-// Retorna TRUE si se inicializó correctamente, FALSE en caso contrario.
+// Inicializa el subsistema de comunicaciones.
+// - serverUrl puede ser NULL para usar el valor por defecto.
+// Retorna TRUE si inicializó correctamente (modo simulado devuelve TRUE).
 BOOL init_comms(const char* serverUrl);
 
-// Envía un evento al servidor en formato JSON.
-// - jsonData: cadena con datos serializados en JSON.
-// Retorna TRUE si el envío fue exitoso, FALSE si falló.
+// Envía un evento JSON al servidor (modo simulado).
+// - jsonData: cadena JSON (null-terminated).
+// Retorna TRUE si el envío se consideró exitoso (simulado).
 BOOL send_event_to_server(const char* jsonData);
 
-// Libera recursos del módulo de comunicación.
-void close_comms();
+// Limpia recursos del subsistema de comunicaciones.
+void close_comms(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // COMMS_H

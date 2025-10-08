@@ -1,77 +1,101 @@
 // ============================================================================
-// Proyecto : Agente de Seguridad (Windows)
-// Archivo  : comms.c
+// Proyecto : Agente de Seguridad (Windows/Linux) - comms.c (modo pruebas)
 // Descripción:
-//   Módulo de comunicación del agente con el servidor central.
-//   Utiliza libcurl para enviar eventos mediante HTTP/HTTPS.
+//   Implementación temporal y simulada del módulo de comunicaciones.
+//   Sustituye las llamadas a libcurl por logs para permitir compilación
+//   y pruebas sin la dependencia de libcurl.
 // ============================================================================
 
-#include <stdio.h>      // printf, snprintf
-#include <stdlib.h>     // malloc, free
-#include <string.h>     // strlen, strcat
-#include <curl/curl.h>  // Librería libcurl
-#include "comms.h"      // Header de este módulo
-#include "utils.h"      // Logs y utilidades
+#include <stdio.h>
+#include <string.h>
 
-// ============================================================================
-// Configuración de servidor (se podría mover a un archivo de config JSON/YAML)
-// ============================================================================
-static const char* SERVER_URL = "https://mi-servidor-seguridad.local/api/events";
+#include "comms.h"
+#include "utils.h"
 
-// ============================================================================
+// ---------------------------------------------------------------------------
+// Nota sobre portabilidad:
+// - En los headers originales usamos BOOL (Windows). Para evitar problemas
+//   al compilar en Linux sin windows.h, definimos BOOL si no existe.
+// ---------------------------------------------------------------------------
+#ifndef BOOL
+typedef int BOOL;
+#define TRUE 1
+#define FALSE 0
+#endif
+
+// ---------------------------------------------------------------------------
+// Variables internas (simples) para el modo simulado.
+// ---------------------------------------------------------------------------
+static char stored_server_url[512] = {0};
+static int comms_initialized = 0;
+
+// ---------------------------------------------------------------------------
+// init_comms
+//   Inicializa (simulado) el subsistema de comunicaciones.
+//   En la versión real esto inicializaría libcurl y configuraría SSL, timeouts, etc.
+// ---------------------------------------------------------------------------
+BOOL init_comms(const char* serverUrl) {
+    // --- INICIO CAMBIO TEMPORAL ---
+    // En esta versión temporal no usamos libcurl; simplemente guardamos la URL
+    // y devolvemos éxito para que el resto del agente funcione.
+    if (serverUrl && serverUrl[0] != '\0') {
+        strncpy(stored_server_url, serverUrl, sizeof(stored_server_url) - 1);
+        stored_server_url[sizeof(stored_server_url) - 1] = '\0';
+        log_info("[COMMS-TEMP] Inicializado (simulado) con endpoint: %s", stored_server_url);
+    } else {
+        // Valor por defecto (informativo)
+        strncpy(stored_server_url, "(no definido)", sizeof(stored_server_url) - 1);
+        log_info("[COMMS-TEMP] Inicializado (simulado) sin endpoint (usar valor por defecto)");
+    }
+    comms_initialized = 1;
+    return TRUE;
+    // --- FIN CAMBIO TEMPORAL ---
+
+    // Código real con libcurl quedaría aquí (comentado mientras probamos).
+}
+
+// ---------------------------------------------------------------------------
 // send_event_to_server
-//   Envía un evento JSON al servidor central usando HTTP POST.
-//   Retorna 0 si fue exitoso, distinto de 0 si hubo error.
-// ============================================================================
-int send_event_to_server(const char* event_type, const WCHAR* process_path) {
-    CURL* curl;
-    CURLcode res;
-
-    // 1. Convertir ruta del proceso (WCHAR -> UTF-8)
-    char utf8_path[512];
-    wcstombs(utf8_path, process_path, sizeof(utf8_path));
-
-    // 2. Crear JSON del evento
-    // Ejemplo:
-    // {
-    //   "event_type": "Malware detectado",
-    //   "process": "C:\\Windows\\System32\\notepad.exe"
-    // }
-    char json_data[1024];
-    snprintf(json_data, sizeof(json_data),
-             "{ \"event_type\": \"%s\", \"process\": \"%s\" }",
-             event_type, utf8_path);
-
-    // 3. Inicializar CURL
-    curl = curl_easy_init();
-    if (!curl) {
-        log_error("No se pudo inicializar libcurl");
-        return 1;
+//   Envía (simulado) un JSON al servidor. En la versión real se haría con libcurl.
+//   Se espera que jsonData sea una cadena JSON con la información del evento.
+// ---------------------------------------------------------------------------
+BOOL send_event_to_server(const char* jsonData) {
+    // --- INICIO CAMBIO TEMPORAL ---
+    if (!comms_initialized) {
+        log_warn("[COMMS-TEMP] Intento de enviar evento pero comms no inicializadas. Inicializando en modo simulado.");
+        init_comms(NULL);
     }
 
-    // 4. Configurar URL del servidor
-    curl_easy_setopt(curl, CURLOPT_URL, SERVER_URL);
-
-    // 5. Configurar encabezados HTTP (decimos que enviamos JSON)
-    struct curl_slist* headers = NULL;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-
-    // 6. Definir el cuerpo de la petición (JSON)
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json_data);
-
-    // 7. Ejecutar la petición HTTP POST
-    res = curl_easy_perform(curl);
-    if (res != CURLE_OK) {
-        log_error("Error al enviar evento al servidor: %s", curl_easy_strerror(res));
-        curl_easy_cleanup(curl);
-        return 1;
+    // Mostrar el payload en logs en vez de enviarlo por HTTP.
+    log_info("[COMMS-TEMP] (SIMULADO) Enviando evento al servidor '%s'", stored_server_url);
+    if (jsonData && jsonData[0] != '\0') {
+        log_info("[COMMS-TEMP] Payload: %s", jsonData);
+    } else {
+        log_info("[COMMS-TEMP] Payload vacío (NULL o cadena vacía)");
     }
 
-    // 8. Liberar recursos
-    curl_easy_cleanup(curl);
-    curl_slist_free_all(headers);
+    // Simulamos éxito siempre (si quieres simular fallo retorna FALSE).
+    return TRUE;
+    // --- FIN CAMBIO TEMPORAL ---
 
-    log_info("Evento enviado al servidor: %s", json_data);
-    return 0;
+    // El bloque real con libcurl (curl_easy_init(), curl_easy_setopt(), etc.)
+    // debería ir aquí cuando vuelvas a activar libcurl.
+}
+
+// ---------------------------------------------------------------------------
+// close_comms
+//   Limpia recursos del subsistema de comunicaciones (simulado).
+// ---------------------------------------------------------------------------
+void close_comms() {
+    // --- INICIO CAMBIO TEMPORAL ---
+    if (comms_initialized) {
+        log_info("[COMMS-TEMP] Cerrando subsistema de comunicaciones (simulado).");
+        comms_initialized = 0;
+        stored_server_url[0] = '\0';
+    } else {
+        log_info("[COMMS-TEMP] close_comms llamado, pero comms no estaba inicializado.");
+    }
+    // --- FIN CAMBIO TEMPORAL ---
+
+    // En la versión real liberaríamos handles, curl_global_cleanup(), etc.
 }

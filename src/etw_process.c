@@ -1,186 +1,172 @@
 // ============================================================================
-// Proyecto : Agente de Seguridad (Windows)
-// Archivo  : etw_process.c
-// Descripcion:
-//   Monitor de procesos usando ETW. Este modulo captura en tiempo real los
-//   eventos de creacion de procesos en Windows, obtiene el nombre/ruta real
-//   del ejecutable y lo pasa al motor YARA para analizarlo contra reglas.
+// Proyecto : Agente de Seguridad (Windows/Linux) - etw_process.c
+// Descripción:
+//   Módulo de monitoreo de procesos. Versión temporal que reemplaza las
+//   llamadas a YARA y libcurl por logs para permitir compilación y pruebas
+//   sin esas dependencias.
+//
+//   - En Windows: conserva la estructura ETW (includes) pero omite el
+//     escaneo/envío (comentados).
+//   - En Linux/otros: ejecuta un monitor simulado en un hilo.
 // ============================================================================
 
-#include <windows.h>       // API de Windows
-#include <evntrace.h>      // Para sesiones ETW (Event Tracing for Windows)
-#include <tdh.h>           // Para decodificar eventos ETW (Trace Data Helper)
-#include <stdio.h>         // Funciones estandar de entrada/salida
-#include <stdlib.h>        // malloc, free
-#include "etw_process.h"   // Header del monitor ETW
-#include "utils.h"         // Logs y utilidades
-#include "comms.h"         // Comunicacion con servidor
-#include "yara_scan.h"     // Motor YARA
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-// ============================================================================
-// Constantes
-// ============================================================================
-// GUID del proveedor "Microsoft-Windows-Kernel-Process"
-// Este GUID identifica al proveedor que emite eventos de creacion de procesos
-#define PROCESS_PROVIDER_GUID { 0x22FB2CD6, 0x0E7B, 0x422B, {0xA0, 0xC7, 0x2F, 0xAD, 0x1F, 0xCF, 0x98, 0xAE} }
+#include "etw_process.h"   // Prototipos públicos del módulo
+#include "utils.h"         // log_info, log_warn, log_error
 
-// ============================================================================
-// Variables globales
-// ============================================================================
-// Handle de la sesion ETW (sesion de captura de eventos)
+#ifdef _WIN32
+    // Includes ETW (solo en Windows)
+    #include <windows.h>
+    #include <evntrace.h>
+    #include <tdh.h>
+    // NOTA: No incluimos yara_scan.h ni comms.h aquí para evitar referencias
+    //       a YARA/libcurl durante las pruebas. Si tienes YARA/CURL, descomenta.
+    //
+    // #include "yara_scan.h"    // COMENTAR temporalmente si no tienes libyara
+    // #include "comms.h"        // COMENTAR temporalmente si no tienes libcurl
+#else
+    // En Linux/otros: includes para hilos POSIX y sleep
+    #include <pthread.h>
+    #include <unistd.h>
+#endif
+
+// ---------------------------------------------------------------------------
+// Variables de control del monitor
+// ---------------------------------------------------------------------------
+static volatile int monitor_running = 0;
+
+#ifdef _WIN32
 static TRACEHANDLE sessionHandle = 0;
-// Handle del consumidor de eventos (listener)
 static TRACEHANDLE consumerHandle = 0;
+static HANDLE processingThread = NULL;
+#endif
 
-// ============================================================================
-// Funcion auxiliar: GetEventFieldData
-//   Obtiene un campo especifico de un evento ETW usando TDH API.
-//   Ejemplo: el campo "ImageFileName" devuelve la ruta/nombre del ejecutable.
-// ============================================================================
-static void GetEventFieldData(PEVENT_RECORD eventRecord, LPCWSTR fieldName, WCHAR *output, size_t outputSize) {
-    PTRACE_EVENT_INFO eventInfo = NULL;   // Estructura con metadatos del evento
-    ULONG bufferSize = 0;                 // Tamaño del buffer requerido
-    DWORD status;
+#ifndef _WIN32
+static pthread_t monitor_thread;
+#endif
 
-    // 1. Intentamos obtener informacion del evento
-    status = TdhGetEventInformation(eventRecord, 0, NULL, eventInfo, &bufferSize);
+// ---------------------------------------------------------------------------
+// Función auxiliar: aquí podemos procesar el evento de proceso detectado.
+// Esta versión TEMPORAL **no** llama a YARA ni a comms; en su lugar hace logs.
+// ---------------------------------------------------------------------------
+void handle_new_process(const char *process_path) {
+    // Logueamos el nuevo proceso detectado
+    log_info("Nuevo proceso detectado: %s", process_path);
 
-    // 2. Si el buffer es insuficiente, lo reservamos con malloc
-    if (status == ERROR_INSUFFICIENT_BUFFER) {
-        eventInfo = (PTRACE_EVENT_INFO)malloc(bufferSize);
-        if (!eventInfo) {
-            log_error("Fallo al reservar memoria para EventInfo");
-            return;
-        }
-        // 3. Reintentamos con el buffer adecuado
-        status = TdhGetEventInformation(eventRecord, 0, NULL, eventInfo, &bufferSize);
-    }
+    // --- INICIO CAMBIO TEMPORAL ---
+    // En la versión completa aquí se llamaría:
+    //   int matched = scan_file_with_yara(process_path_utf16);
+    //   if (matched) { send_event_to_server(json); }
+    // Pero en pruebas sustituimos por logs para evitar dependencias.
+    log_info("[TEMP] Escaneo YARA omitido (modo prueba).");
+    log_info("[TEMP] Envío HTTP omitido (modo prueba).");
+    // --- FIN CAMBIO TEMPORAL ---
+}
 
-    // 4. Si lo logramos, recorremos los campos del evento
-    if (status == ERROR_SUCCESS) {
-        for (ULONG i = 0; i < eventInfo->TopLevelPropertyCount; i++) {
-            PROPERTY_DATA_DESCRIPTOR prop;
-            ZeroMemory(&prop, sizeof(prop)); // Inicializar en cero
-            // Nombre del campo
-            prop.PropertyName = (ULONGLONG)((PBYTE)(eventInfo) + eventInfo->EventPropertyInfoArray[i].NameOffset);
-            prop.ArrayIndex = ULONG_MAX;
+#ifdef _WIN32
+// ---------------------------------------------------------------------------
+// CALLBACK ETW (Windows):
+//  Aquí se recibe PEVENT_RECORD y normalmente se decodifican propiedades con TDH
+//  para extraer ImageFileName, PID, etc. En esta versión temporal hacemos lo
+//  mínimo y luego llamamos a handle_new_process().
+// ---------------------------------------------------------------------------
+static VOID WINAPI ProcessEventCallback(PEVENT_RECORD EventRecord) {
+    // Solo interesan eventos de creación (Opcode 1) — comportamiento típico,
+    // dependiendo de la versión del provider/evento esto puede variar.
+    if (EventRecord->EventHeader.EventDescriptor.Opcode == 1) {
+        // Buffer para el nombre/ruta del ejecutable
+        WCHAR imageFileW[MAX_PATH] = L"<desconocido>";
+        char imageFileA[MAX_PATH] = "<desconocido>";
 
-            // Comparar si el campo coincide con el que buscamos
-            if (_wcsicmp((LPCWSTR)prop.PropertyName, fieldName) == 0) {
-                WCHAR buffer[512];
-                ULONG size = sizeof(buffer);
+        // Intento de extraer "ImageFileName" vía TDH — simplificado y seguro:
+        // NOTE: implementación completa requiere TdhGetEventInformation/TdhGetProperty.
+        // Para no añadir código TDH complejo ahora, dejamos un placeholder:
+        //
+        // --- INICIO CAMBIO TEMPORAL ---
+        // Aquí deberías usar TdhGetEventInformation + TdhGetProperty para
+        // extraer el campo "ImageFileName" y copiarlo a imageFileW.
+        // Por ahora lo marcamos como desconocido y simulamos.
+        // --- FIN CAMBIO TEMPORAL ---
 
-                // 5. Extraer valor del campo
-                status = TdhGetProperty(eventRecord, 0, NULL, 1, &prop, size, (PBYTE)buffer);
-                if (status == ERROR_SUCCESS) {
-                    // Copiar el valor al buffer de salida
-                    wcsncpy_s(output, outputSize, buffer, _TRUNCATE);
-                }
-                break; // Ya lo encontramos
-            }
-        }
-    }
+        // Convertir WCHAR a char para handle_new_process (UTF-8 simplificado)
+        // Si no tenemos la ruta real, ponemos una cadena de prueba
+        wcstombs(imageFileA, imageFileW, sizeof(imageFileA));
 
-    // 6. Liberar memoria reservada
-    if (eventInfo) {
-        free(eventInfo);
+        // Llamar al procesador local (que simula YARA + envío)
+        handle_new_process(imageFileA);
     }
 }
 
-// ============================================================================
-// Callback: ProcessEventCallback
-//   Esta funcion se ejecuta automaticamente cada vez que ETW notifica
-//   un evento del proveedor "Microsoft-Windows-Kernel-Process".
-// ============================================================================
-static VOID WINAPI ProcessEventCallback(PEVENT_RECORD eventRecord) {
-    WCHAR processPath[512] = L"<desconocido>"; // Buffer donde guardaremos la ruta del proceso
-
-    // Solo nos interesa la creacion de procesos -> Opcode = 1
-    if (eventRecord->EventHeader.EventDescriptor.Opcode == 1) {
-        // 1. Obtener el campo "ImageFileName" que contiene la ruta del exe
-        GetEventFieldData(eventRecord, L"ImageFileName", processPath, 512);
-
-        // 2. Registrar en logs el proceso detectado
-        log_info("Nuevo proceso detectado: %S", processPath);
-
-        // 3. Pasar el ejecutable detectado al motor YARA
-        if (scan_file_with_yara(processPath) == 1) {
-            // Si alguna regla coincide -> alerta
-            log_warn("ALERTA: Proceso malicioso detectado por YARA: %S", processPath);
-
-            // 4. Enviar evento al servidor para correlacion
-            send_event_to_server("Proceso malicioso detectado", "Ruta del proceso comprometido");
-        }
-    }
-}
-
-// ============================================================================
-// start_etw_process_monitor
-//   Inicializa la sesion ETW y comienza a escuchar eventos en segundo plano.
-// ============================================================================
+// ---------------------------------------------------------------------------
+// Funciones públicas (Windows): start/stop usando ETW
+// ---------------------------------------------------------------------------
 int start_etw_process_monitor() {
-    log_info("Inicializando monitor ETW para procesos...");
-
-    // 1. Reservar memoria para configurar la sesion ETW
-    EVENT_TRACE_PROPERTIES *sessionProperties = NULL;
-    ULONG bufferSize = sizeof(EVENT_TRACE_PROPERTIES) + sizeof(KERNEL_LOGGER_NAME);
-    sessionProperties = (EVENT_TRACE_PROPERTIES*)malloc(bufferSize);
-    if (!sessionProperties) {
-        log_error("No se pudo reservar memoria para sesion ETW");
-        return 1;
-    }
-    ZeroMemory(sessionProperties, bufferSize);
-
-    // 2. Configurar propiedades de la sesion
-    sessionProperties->Wnode.BufferSize = bufferSize;
-    sessionProperties->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-    sessionProperties->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
-    sessionProperties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-
-    // 3. GUID del proveedor Kernel-Process
-    GUID providerGuid = PROCESS_PROVIDER_GUID;
-
-    // 4. Iniciar sesion ETW
-    ULONG status = StartTrace(&sessionHandle, KERNEL_LOGGER_NAME, sessionProperties);
-    if (status != ERROR_SUCCESS) {
-        log_error("Error al iniciar sesión ETW: %lu", status);
-        free(sessionProperties);
-        return 1;
-    }
-
-    // 5. Habilitar el proveedor de eventos de procesos
-    status = EnableTraceEx2(sessionHandle, &providerGuid, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-                            TRACE_LEVEL_VERBOSE, 0, 0, 0, NULL);
-    if (status != ERROR_SUCCESS) {
-        log_error("Error al habilitar proveedor de procesos: %lu", status);
-        free(sessionProperties);
-        return 1;
-    }
-
-    // 6. Configurar consumidor de eventos
-    EVENT_TRACE_LOGFILE trace;
-    ZeroMemory(&trace, sizeof(EVENT_TRACE_LOGFILE));
-    trace.LoggerName = KERNEL_LOGGER_NAME;
-    trace.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
-    trace.EventRecordCallback = (PEVENT_RECORD_CALLBACK)(ProcessEventCallback);
-
-    // 7. Abrir el consumidor
-    consumerHandle = OpenTrace(&trace);
-    if (consumerHandle == (TRACEHANDLE)INVALID_HANDLE_VALUE) {
-        log_error("Error al abrir consumidor ETW");
-        free(sessionProperties);
-        return 1;
-    }
-
-    // 8. Lanzar un hilo separado para procesar los eventos en background
-    HANDLE hThread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)ProcessTrace, &consumerHandle, 0, NULL);
-    if (!hThread) {
-        log_error("Error al crear hilo para consumidor ETW");
-        free(sessionProperties);
-        return 1;
-    }
-
-    // 9. Confirmacion final
-    log_info("Monitor de procesos ETW iniciado correctamente");
+    log_info("Inicializando monitor ETW (modo temporal)...");
+    // --- INICIO CAMBIO TEMPORAL ---
+    // En producción aquí iría StartTrace/EnableTraceEx2/OpenTrace etc.
+    // Para pruebas simplemente marcamos monitor_running y retornamos éxito.
+    monitor_running = 1;
+    log_info("[TEMP] Monitor ETW iniciado (sin inicializar TDH/ETW real).");
+    // --- FIN CAMBIO TEMPORAL ---
     return 0;
 }
+
+void stop_etw_process_monitor() {
+    if (!monitor_running) return;
+    monitor_running = 0;
+    // --- INICIO CAMBIO TEMPORAL ---
+    log_info("[TEMP] Monitor ETW detenido (modo prueba).");
+    // --- FIN CAMBIO TEMPORAL ---
+}
+#else
+// ---------------------------------------------------------------------------
+// Versión no-Windows: monitor simulado (pthread)
+//   Emite un "nuevo proceso detectado" cada N segundos para pruebas.
+// ---------------------------------------------------------------------------
+static void* monitor_thread_func(void* arg) {
+    (void)arg;
+    int counter = 0;
+    while (monitor_running) {
+        sleep(3); // esperar 3 segundos
+        counter++;
+        char simulated_path[256];
+        snprintf(simulated_path, sizeof(simulated_path), "/usr/bin/simulated_process_%d", counter);
+        log_info("SIMULACION -> detectado proceso: %s", simulated_path);
+
+        // Procesar el evento (simulado)
+        handle_new_process(simulated_path);
+    }
+    return NULL;
+}
+
+int start_etw_process_monitor() {
+    if (monitor_running) {
+        log_warn("Monitor ya estaba corriendo");
+        return 0;
+    }
+
+    monitor_running = 1;
+    if (pthread_create(&monitor_thread, NULL, monitor_thread_func, NULL) != 0) {
+        log_error("No se pudo crear hilo de monitor simulado");
+        monitor_running = 0;
+        return 1;
+    }
+
+    log_info("Monitor simulado iniciado");
+    return 0;
+}
+
+void stop_etw_process_monitor() {
+    if (!monitor_running) return;
+    monitor_running = 0;
+    pthread_join(monitor_thread, NULL);
+    log_info("Monitor simulado detenido");
+}
+#endif
+
+// ============================================================================
+// Fin de etw_process.c
+// ============================================================================
